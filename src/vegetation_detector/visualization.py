@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import cv2
-import matplotlib.pyplot as plt
-from matplotlib.patches import Patch, Rectangle
 import numpy as np
 
 from .pipeline import DetectionResult
@@ -25,6 +23,8 @@ def build_classification_rgb(result: DetectionResult) -> np.ndarray:
 
 def _draw_zone_grid(ax, result: DetectionResult) -> None:
     """Render the original image with a 4x4 precision agriculture prescription grid."""
+    from matplotlib.patches import Rectangle
+
     orig_rgb = cv2.cvtColor(result.original_bgr, cv2.COLOR_BGR2RGB)
     ax.imshow(orig_rgb)
 
@@ -69,6 +69,9 @@ def save_detection_dashboard(
     show: bool = False,
 ) -> Path:
     """Render and save a 2x3 diagnostic dashboard using Matplotlib."""
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -171,6 +174,8 @@ def save_lighting_comparison(
     show: bool = False,
 ) -> Path:
     """Save a multi-scenario comparison chart under variable ambient lighting."""
+    import matplotlib.pyplot as plt
+
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 

@@ -1,4 +1,4 @@
-"""CLI entry point for Vegetation, Weed, Water Need & Fertilizer Need Detection."""
+"""Vercel ASGI entrypoint (`app`) + CLI entry point for local VS Code runs."""
 
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ if str(SRC_DIR) not in sys.path:
 
 from vegetation_detector import DetectionConfig, VegetationWeedDetector
 from vegetation_detector.sample_generator import generate_synthetic_field
-from vegetation_detector.visualization import (
-    save_detection_dashboard,
-    save_lighting_comparison,
-)
+from web_app import app  # Top-level FastAPI ASGI app for Vercel Python runtime.
 
 
 def parse_args() -> argparse.Namespace:
@@ -103,6 +100,12 @@ def _print_summary(label: str, result) -> None:
 
 
 def main() -> int:
+    # Lazy import so serverless deployments only need core dependencies.
+    from vegetation_detector.visualization import (
+        save_detection_dashboard,
+        save_lighting_comparison,
+    )
+
     args = parse_args()
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

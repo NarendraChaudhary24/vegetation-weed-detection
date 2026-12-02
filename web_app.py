@@ -1,22 +1,21 @@
-"""Local web server for presenting the Precision Agriculture solution to clients."""
+"""FastAPI application and local launcher for Vercel & VS Code client demos."""
 
 from __future__ import annotations
 
 import argparse
 import base64
-from http import HTTPStatus
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import json
 from pathlib import Path
 import sys
 import threading
+from typing import Any
 import webbrowser
 
 import cv2
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 import numpy as np
+import uvicorn
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 SRC_DIR = PROJECT_ROOT / "src"
@@ -27,6 +26,52 @@ if str(SRC_DIR) not in sys.path:
 from vegetation_detector import DetectionConfig, VegetationWeedDetector
 from vegetation_detector.sample_generator import generate_synthetic_field
 from vegetation_detector.visualization import build_classification_rgb
+
+# Pure-NumPy colormap stops (RGB) so Vercel does not need matplotlib installed.
+_COLORMAP_STOPS: dict[str, np.ndarray] = {
+    "YlGn": np.array(
+        [
+            [255, 255, 229],
+            [217, 240, 163],
+            [120, 198, 121],
+            [35, 132, 67],
+            [0, 69, 41],
+        ],
+        dtype=np.float32,
+    ),
+    "Blues": np.array(
+        [
+            [247, 251, 255],
+            [198, 219, 239],
+            [107, 174, 214],
+            [33, 113, 181],
+            [8, 48, 107],
+        ],
+        dtype=np.float32,
+    ),
+    "YlOrBr": np.array(
+        [
+            [255, 255, 229],
+            [254, 227, 145],
+            [254, 153, 41],
+            [204, 76, 2],
+            [102, 37, 6],
+        ],
+        dtype=np.float32,
+    ),
+}
+
+
+def _apply_lut_colormap(normed: np.ndarray, cmap_name: str) -> np.ndarray:
+    """Map a [0, 1] scalar array into a BGR image using linear color stops."""
+    stops = _COLORMAP_STOPS[cmap_name]
+    positions = np.linspace(0.0, 1.0, len(stops))
+    flat = np.clip(normed.ravel(), 0.0, 1.0)
+    r = np.interp(flat, positions, stops[:, 0])
+    g = np.interp(flat, positions, stops[:, 1])
+    b = np.interp(flat, positions, stops[:, 2])
+    bgr = np.stack([b, g, r], axis=-1).reshape(*normed.shape, 3)
+    return np.clip(bgr, 0, 255).astype(np.uint8)
 
 
 def _encode_png_data_url(image_bgr: np.ndarray) -> str:
@@ -45,11 +90,8 @@ def _encode_heatmap_data_url(
     mask: np.ndarray | None = None,
     underlay_bgr: np.ndarray | None = None,
 ) -> str:
-    cmap = plt.get_cmap(cmap_name)
     normed = np.clip((scalar_map - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
-    rgba = cmap(normed)
-    rgb = (rgba[:, :, :3] * 255.0).astype(np.uint8)
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    bgr = _apply_lut_colormap(normed, cmap_name)
 
     if mask is not None and underlay_bgr is not None:
         dim_bg = (underlay_bgr.astype(np.float32) * 0.40).astype(np.uint8)
@@ -93,7 +135,7 @@ def _render_zone_grid_bgr(result) -> np.ndarray:
     return canvas
 
 
-def run_analysis_payload(payload: dict) -> dict:
+def run_analysis_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Execute detection from JSON request payload and return base64 images + metrics."""
     lighting = payload.get("lighting", "harsh_shadow")
     include_stress = bool(payload.get("include_stress", True))
@@ -119,7 +161,6 @@ def run_analysis_payload(payload: dict) -> dict:
         image_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if image_bgr is None:
             raise ValueError("Could not decode uploaded image file.")
-        # Downscale very large photos cleanly so client demo stays responsive.
         h, w = image_bgr.shape[:2]
         if max(h, w) > 1280:
             scale = 1280.0 / max(h, w)
@@ -211,7 +252,7 @@ def run_analysis_payload(payload: dict) -> dict:
     }
 
 
-def run_benchmark_payload(payload: dict) -> dict:
+def run_benchmark_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Run all 4 ambient lighting scenarios for side-by-side client comparison."""
     normalize_lighting = bool(payload.get("normalize_lighting", True))
     veg_method = payload.get("veg_method", "otsu")
@@ -239,38 +280,44 @@ def run_benchmark_payload(payload: dict) -> dict:
     return {"scenarios": scenarios}
 
 
-class PresentationHandler(SimpleHTTPRequestHandler):
-    """Serve static frontend assets and JSON vision API endpoints."""
+app = FastAPI(title="AgriVision AI — Vegetation, Weed, Water & Fertilizer Detection")
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, directory=str(WEB_DIR), **kwargs)
 
-    def log_message(self, format: str, *args) -> None:
-        # Keep VS Code terminal output clean during client presentations.
-        return
+@app.get("/api/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok"}
 
-    def _send_json(self, status: int, data: dict) -> None:
-        body = json.dumps(data).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
-    def do_POST(self) -> None:
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            payload = json.loads(raw.decode("utf-8"))
+@app.post("/api/analyze")
+async def api_analyze(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    try:
+        return JSONResponse(content=run_analysis_payload(payload))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            if self.path == "/api/analyze":
-                self._send_json(HTTPStatus.OK, run_analysis_payload(payload))
-            elif self.path == "/api/benchmark":
-                self._send_json(HTTPStatus.OK, run_benchmark_payload(payload))
-            else:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {self.path}"})
-        except Exception as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+@app.post("/api/benchmark")
+async def api_benchmark(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    try:
+        return JSONResponse(content=run_benchmark_payload(payload))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 
 
 def main() -> int:
@@ -280,20 +327,14 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser.")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer((args.host, args.port), PresentationHandler)
     url = f"http://{args.host}:{args.port}"
     print(f"Precision Agriculture Client Portal running at: {url}")
     print("Press Ctrl+C in this terminal to stop the server.")
 
     if not args.no_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.9, lambda: webbrowser.open(url)).start()
 
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nShutting down server...")
-    finally:
-        server.server_close()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 

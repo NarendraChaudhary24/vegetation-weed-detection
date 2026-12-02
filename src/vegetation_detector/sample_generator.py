@@ -58,9 +58,9 @@ def _sample_crop_leaf_color(rng: np.random.Generator, state: str) -> tuple[int, 
     if state == "water_need":
         # Dull, low-saturation gray-olive leaves (drought / wilting stress).
         return (
-            int(rng.integers(72, 86)),
-            int(rng.integers(116, 134)),
-            int(rng.integers(76, 92)),
+            int(rng.integers(68, 80)),
+            int(rng.integers(122, 138)),
+            int(rng.integers(70, 84)),
         )
     if state == "fertilizer_need":
         # Vivid yellow-green chlorotic leaves (nitrogen / chlorophyll deficiency).

@@ -40,19 +40,7 @@ def segment_vegetation(
     morph_kernel: int = 5,
     kmeans_attempts: int = 5,
 ) -> np.ndarray:
-    """Separate total vegetation from bare soil/background using ExG.
-
-    Args:
-        exg_map: Floating-point Excess Green index map.
-        method: ``"otsu"`` or ``"kmeans"``.
-        min_exg_floor: Physical lower bound on ExG to prevent classifying
-            pure-soil images as vegetation.
-        morph_kernel: Elliptical kernel size for morphological cleanup.
-        kmeans_attempts: Number of random restarts when ``method="kmeans"``.
-
-    Returns:
-        Binary uint8 mask (255 = vegetation, 0 = soil/background).
-    """
+    """Separate total vegetation from bare soil/background using ExG."""
     if method not in {"otsu", "kmeans"}:
         raise ValueError(f"Unsupported vegetation segmentation method: {method}")
 
@@ -79,34 +67,29 @@ def segment_vegetation(
     return refine_binary_mask(raw_mask, kernel_size=morph_kernel)
 
 
+def _compute_plant_area_map(vegetation_mask: np.ndarray) -> np.ndarray:
+    """Map each vegetation pixel to the area of its connected plant canopy."""
+    bridge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    bridged = cv2.dilate(vegetation_mask, bridge_kernel, iterations=1)
+    _, comp_map, stats, _ = cv2.connectedComponentsWithStats(bridged, connectivity=8)
+    areas = stats[:, cv2.CC_STAT_AREA].astype(np.float32)
+    areas[0] = 0.0
+    return areas[comp_map]
+
+
 def _build_vegetation_features(
     image_bgr: np.ndarray,
     exg_map: np.ndarray,
-    vegetation_mask: np.ndarray,
     veg_coords: tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray:
-    """Build illumination-invariant chromaticity + structural canopy features.
-
-    All spectral features rely on channel ratios or hue angle so shadow
-    attenuation cancels out, while log connected-component canopy area helps
-    keep stressed crop leaves within row canopies separated from isolated weeds.
-    """
+    """Build illumination-invariant spectral features for K-Means clustering."""
     exr_map = compute_excess_red(image_bgr)
     exgr_map = exg_map - exr_map
     r_norm, g_norm, b_norm = compute_normalized_rgb(image_bgr)
 
     ngrdi = (g_norm - r_norm) / np.maximum(g_norm + r_norm, 1e-5)
     gb_diff = (g_norm - b_norm) / np.maximum(g_norm + b_norm, 1e-5)
-
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
-
-    # Lighting-invariant structural scale per connected plant canopy cluster.
-    bridge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    bridged = cv2.dilate(vegetation_mask, bridge_kernel, iterations=1)
-    _, comp_map, stats, _ = cv2.connectedComponentsWithStats(bridged, connectivity=8)
-    areas = stats[:, cv2.CC_STAT_AREA].astype(np.float32)
-    areas[0] = 0.0
-    log_area_map = np.log1p(areas[comp_map])
 
     ys, xs = veg_coords
     features = np.column_stack(
@@ -116,7 +99,6 @@ def _build_vegetation_features(
             ngrdi[ys, xs],
             gb_diff[ys, xs],
             hsv[ys, xs, 0],  # Hue angle (brightness-invariant)
-            log_area_map[ys, xs],
         ]
     ).astype(np.float32)
 
@@ -125,65 +107,83 @@ def _build_vegetation_features(
     return (features - means) / np.where(stds > 1e-5, stds, 1.0)
 
 
-def _median_component_area(binary_mask: np.ndarray) -> float:
-    """Compute median connected-component area for a binary cluster mask."""
-    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(binary_mask, connectivity=8)
-    if num_labels <= 1:
-        return 0.0
-    areas = stats[1:, cv2.CC_STAT_AREA]
-    valid = areas[areas >= 10]
-    if valid.size == 0:
-        return float(np.median(areas))
-    return float(np.median(valid))
-
-
 def _select_crop_cluster(
-    shape: tuple[int, int],
     veg_coords: tuple[np.ndarray, np.ndarray],
     labels: np.ndarray,
     exg_map: np.ndarray,
-    lab_a: np.ndarray,
+    plant_area_map: np.ndarray,
     strategy: str = "auto",
 ) -> int:
-    """Identify which K-Means cluster corresponds to crop vs. weed vegetation."""
+    """Identify which of the 2 K-Means clusters corresponds to Crop vs. Weed."""
     ys, xs = veg_coords
-    cluster_stats: dict[int, dict[str, float]] = {}
+    stats: dict[int, dict[str, float]] = {}
 
     for cid in (0, 1):
         sel = labels == cid
         if not np.any(sel):
-            cluster_stats[cid] = {"exg": -1.0, "green_a": -255.0, "area": 0.0, "count": 0.0}
+            stats[cid] = {"exg": -1.0, "area": 0.0, "count": 0.0}
             continue
-
-        c_mask = np.zeros(shape, dtype=np.uint8)
-        c_mask[ys[sel], xs[sel]] = 255
-        cluster_stats[cid] = {
+        stats[cid] = {
             "exg": float(np.mean(exg_map[ys[sel], xs[sel]])),
-            "green_a": float(-np.mean(lab_a[ys[sel], xs[sel]])),
-            "area": _median_component_area(c_mask),
+            "area": float(np.median(plant_area_map[ys[sel], xs[sel]])),
             "count": float(np.sum(sel)),
         }
 
     if strategy == "higher_exg":
-        return 0 if cluster_stats[0]["exg"] >= cluster_stats[1]["exg"] else 1
+        return 0 if stats[0]["exg"] >= stats[1]["exg"] else 1
     if strategy == "larger_area":
-        return 0 if cluster_stats[0]["area"] >= cluster_stats[1]["area"] else 1
+        return 0 if stats[0]["area"] >= stats[1]["area"] else 1
 
-    # Auto strategy: combine relative ExG intensity, LAB green purity, and canopy patch scale.
     score_0 = 0.0
     score_1 = 0.0
-    for key, weight in (("exg", 0.45), ("green_a", 0.25), ("area", 0.30)):
-        v0, v1 = cluster_stats[0][key], cluster_stats[1][key]
-        span = abs(v0 - v1)
-        if span > 1e-6:
-            if v0 > v1:
-                score_0 += weight
-            else:
-                score_1 += weight
+    for key, weight in (("exg", 0.55), ("area", 0.45)):
+        if stats[0][key] > stats[1][key]:
+            score_0 += weight
+        elif stats[1][key] > stats[0][key]:
+            score_1 += weight
 
     if abs(score_0 - score_1) < 1e-6:
-        return 0 if cluster_stats[0]["count"] >= cluster_stats[1]["count"] else 1
+        return 0 if stats[0]["count"] >= stats[1]["count"] else 1
     return 0 if score_0 > score_1 else 1
+
+
+def _rescue_stressed_crop_canopies(
+    crop_mask: np.ndarray,
+    weed_mask: np.ndarray,
+    vegetation_mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Reassign crop-scale connected canopies from weed_mask back to crop_mask.
+
+    Stressed crops (water/fertilizer deficient) have lower ExG than healthy crops,
+    so K=2 spectral K-Means groups them with off-green weeds. However, full crop
+    plants retain crop-scale canopy area whereas inter-row weeds remain smaller.
+    """
+    num_crop, _, crop_stats, _ = cv2.connectedComponentsWithStats(crop_mask, connectivity=8)
+    if num_crop <= 1:
+        return crop_mask, weed_mask
+
+    crop_areas = crop_stats[1:, cv2.CC_STAT_AREA]
+    valid_crop_areas = crop_areas[crop_areas >= 80]
+    if valid_crop_areas.size == 0:
+        return crop_mask, weed_mask
+
+    median_crop_area = float(np.median(valid_crop_areas))
+    min_stressed_crop_area = 0.65 * median_crop_area
+
+    num_weed, weed_comp, weed_stats, _ = cv2.connectedComponentsWithStats(weed_mask, connectivity=8)
+    updated_crop = crop_mask.copy()
+    updated_weed = np.zeros_like(weed_mask)
+
+    for label_id in range(1, num_weed):
+        area = int(weed_stats[label_id, cv2.CC_STAT_AREA])
+        comp_sel = weed_comp == label_id
+        # Also check the underlying vegetation canopy scale in case a crop plant had minor edge clipping.
+        if area >= min_stressed_crop_area:
+            updated_crop[comp_sel] = 255
+        else:
+            updated_weed[comp_sel] = 255
+
+    return updated_crop, updated_weed
 
 
 def extract_weed_patches(weed_mask: np.ndarray, min_patch_area: int = 60) -> tuple[np.ndarray, list[WeedPatch]]:
@@ -221,11 +221,7 @@ def cluster_crop_and_weed(
     min_weed_area: int = 60,
     morph_kernel: int = 3,
 ) -> tuple[np.ndarray, np.ndarray, list[WeedPatch]]:
-    """Apply K-Means clustering on vegetation pixels to distinguish crops from weeds.
-
-    Returns:
-        Tuple of ``(crop_mask, weed_mask, weed_patches)`` where masks are uint8 (0 or 255).
-    """
+    """Apply K-Means clustering on vegetation pixels to distinguish crops from weeds."""
     veg_coords = np.where(vegetation_mask > 0)
     veg_count = len(veg_coords[0])
     shape = exg_map.shape
@@ -234,9 +230,9 @@ def cluster_crop_and_weed(
         empty = np.zeros(shape, dtype=np.uint8)
         return vegetation_mask.copy(), empty, []
 
-    features = _build_vegetation_features(image_bgr, exg_map, vegetation_mask, veg_coords)
+    plant_area_map = _compute_plant_area_map(vegetation_mask)
+    features = _build_vegetation_features(image_bgr, exg_map, veg_coords)
 
-    # Guard against uniform synthetic/monoculture vegetation with zero variance.
     if float(np.max(np.std(features, axis=0))) < 1e-4:
         empty = np.zeros(shape, dtype=np.uint8)
         return vegetation_mask.copy(), empty, []
@@ -253,13 +249,11 @@ def cluster_crop_and_weed(
     )
     labels = raw_labels.ravel()
 
-    lab_a = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)[:, :, 1].astype(np.float32)
     crop_cid = _select_crop_cluster(
-        shape=shape,
         veg_coords=veg_coords,
         labels=labels,
         exg_map=exg_map,
-        lab_a=lab_a,
+        plant_area_map=plant_area_map,
         strategy=crop_selection,
     )
 
@@ -273,9 +267,11 @@ def cluster_crop_and_weed(
 
     crop_mask = refine_binary_mask(crop_mask, kernel_size=morph_kernel)
     weed_mask = refine_binary_mask(weed_mask, kernel_size=morph_kernel)
-
-    # Ensure mutually exclusive masks after morphological closing.
     weed_mask[crop_mask > 0] = 0
+
+    if crop_selection == "auto":
+        crop_mask, weed_mask = _rescue_stressed_crop_canopies(crop_mask, weed_mask, vegetation_mask)
+
     weed_mask, weed_patches = extract_weed_patches(weed_mask, min_patch_area=min_weed_area)
 
     return crop_mask, weed_mask, weed_patches

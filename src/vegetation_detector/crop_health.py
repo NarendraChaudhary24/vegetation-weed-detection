@@ -61,46 +61,51 @@ class CropHealthResult:
     fertilizer_need_pct: float
 
 
-def compute_stress_indices(image_bgr: np.ndarray, exg_map: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Compute illumination-invariant Water Stress and Fertilizer Stress score maps in [0, 1].
+def compute_stress_indices(
+    image_bgr: np.ndarray,
+    exg_map: np.ndarray,
+    crop_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute canopy-relative, illumination-invariant Water and Fertilizer stress maps in [0, 1].
 
-    - Fertilizer Stress (Nitrogen / Chlorophyll Deficiency -> Chlorosis):
-      Healthy chlorophyll strongly absorbs red and reflects green (high NGRDI).
-      Chlorotic leaves turn yellowish-green: NGRDI = (g - r)/(g + r) drops while
-      yellow chroma (r + g - 2*b) and HSV saturation remain high.
-
-    - Water Stress (Drought / Moisture Deficit -> Wilting & Desiccation):
-      Dehydrated leaves lose turgor and pigment vibrancy, turning dull gray-olive
-      with lower HSV saturation, elevated normalized blue/red relative to green,
-      and reduced Excess Green (ExG).
+    Each crop pixel is scored relative to the field's healthy crop baseline
+    (75th percentile of ExG, Saturation, and NGRDI within ``crop_mask``).
+    Comparing against the field's own canopy baseline cancels uniform shifts
+    caused by overcast haze, cloud shadows, or golden-hour sunset casts.
     """
     r_norm, g_norm, b_norm = compute_normalized_rgb(image_bgr)
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
     sat_norm = hsv[:, :, 1] / 255.0
-    hue = hsv[:, :, 0]  # OpenCV Hue in [0, 179]
 
     ngrdi = (g_norm - r_norm) / np.maximum(g_norm + r_norm, 1e-5)
-    yellow_chroma = np.clip((r_norm + g_norm - 2.0 * b_norm), 0.0, 1.0)
+    yellow_chroma = np.clip(r_norm + g_norm - 2.0 * b_norm, 0.0, 1.0)
 
-    # Fertilizer need: yellowing shift (hue < 44 or low NGRDI) with vivid saturation.
-    low_ngrdi = np.clip((0.40 - ngrdi) / 0.40, 0.0, 1.0)
-    yellow_hue_shift = np.clip((48.0 - hue) / 22.0, 0.0, 1.0)
-    sat_gate = np.clip((sat_norm - 0.48) / 0.25, 0.0, 1.0)
+    if crop_mask is not None and np.count_nonzero(crop_mask) >= 20:
+        crop_sel = crop_mask > 0
+        sat_ref = max(float(np.percentile(sat_norm[crop_sel], 75)), 0.25)
+        exg_ref = max(float(np.percentile(exg_map[crop_sel], 75)), 0.20)
+        ngrdi_ref = max(float(np.percentile(ngrdi[crop_sel], 75)), 0.12)
+    else:
+        sat_ref, exg_ref, ngrdi_ref = 0.60, 0.55, 0.32
+
+    # Fertilizer Need (Chlorosis / Nitrogen Deficiency):
+    # Relative drop in NGRDI + strong yellow chroma while leaf saturation remains high.
+    ngrdi_drop = np.clip((ngrdi_ref - ngrdi) / 0.26, 0.0, 1.0)
+    sat_ratio = np.clip(sat_norm / sat_ref, 0.0, 1.5)
+    vivid_gate = np.clip((sat_ratio - 0.72) / 0.22, 0.0, 1.0)
+    yellow_signal = np.clip((yellow_chroma - 0.35) / 0.35, 0.0, 1.0)
     fertilizer_score = np.clip(
-        (0.50 * low_ngrdi + 0.30 * yellow_chroma + 0.20 * yellow_hue_shift) * sat_gate,
+        (0.70 * ngrdi_drop + 0.30 * yellow_signal) * vivid_gate,
         0.0,
         1.0,
     ).astype(np.float32)
 
-    # Water need: dull, low-saturation leaves with reduced ExG and higher blue/red ratio.
-    low_sat = np.clip((0.62 - sat_norm) / 0.32, 0.0, 1.0)
-    low_exg = np.clip((0.72 - exg_map) / 0.50, 0.0, 1.0)
-    blue_shift = np.clip((b_norm - 0.14) / 0.18, 0.0, 1.0)
-    water_score = np.clip(
-        0.50 * low_sat + 0.30 * low_exg + 0.20 * blue_shift,
-        0.0,
-        1.0,
-    ).astype(np.float32)
+    # Water Need (Drought / Wilting Stress):
+    # Sharp relative drop in BOTH saturation and ExG compared to healthy canopy.
+    sat_drop = np.clip((0.84 - sat_ratio) / 0.34, 0.0, 1.0)
+    exg_ratio = np.clip(exg_map / exg_ref, 0.0, 1.5)
+    exg_drop = np.clip((0.82 - exg_ratio) / 0.36, 0.0, 1.0)
+    water_score = np.clip(0.60 * sat_drop + 0.40 * exg_drop, 0.0, 1.0).astype(np.float32)
 
     return water_score, fertilizer_score
 
@@ -209,7 +214,7 @@ def analyze_crop_health(
     grid_cols: int = 4,
 ) -> CropHealthResult:
     """Classify detected crop canopy into Healthy, Water Need, and Fertilizer Need."""
-    water_score, fert_score = compute_stress_indices(image_bgr, exg_map)
+    water_score, fert_score = compute_stress_indices(image_bgr, exg_map, crop_mask=crop_mask)
 
     crop_bool = crop_mask > 0
     raw_water = crop_bool & (water_score >= water_threshold) & (water_score >= fert_score)
@@ -226,7 +231,6 @@ def analyze_crop_health(
         min_patch_area=min_patch_area,
     )
 
-    # Guarantee mutually exclusive masks inside crop canopy.
     fertilizer_mask[water_mask > 0] = 0
     healthy_mask = np.where(crop_bool & (water_mask == 0) & (fertilizer_mask == 0), 255, 0).astype(np.uint8)
 

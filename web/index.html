@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgriVision AI — Vegetation, Weed, Water &amp; Fertilizer Detection</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="hero-card">
+      <div class="hero-top">
+        <span class="pill-badge">AI &amp; Computer Vision · Precision Agriculture</span>
+        <button id="printReportBtn" class="btn btn-outline" type="button">Export / Print Client Report</button>
+      </div>
+      <h1>Vegetation, Weed, Water &amp; Fertilizer Detection</h1>
+      <p class="hero-subtitle">
+        Automated field intelligence combining <strong>Excess Green (ExG)</strong> color transformation,
+        <strong>K-Means unsupervised clustering</strong>, and <strong>canopy stress indexing</strong> to pinpoint
+        weed infestations, drought-stressed irrigation zones, and chlorotic fertilizer-deficient crops under
+        variable ambient field lighting.
+      </p>
+      <div class="tech-row">
+        <span class="tech-chip">Python</span>
+        <span class="tech-chip">OpenCV</span>
+        <span class="tech-chip">NumPy</span>
+        <span class="tech-chip">K-Means Clustering</span>
+        <span class="tech-chip">ExG &amp; NGRDI Indices</span>
+        <span class="tech-chip">4×4 Zone Prescription</span>
+      </div>
+      <div class="impact-banner">
+        <span class="impact-dot"></span>
+        <div>
+          <span class="impact-label">KEY ENGINEERING IMPACT</span>
+          <p>High-accuracy crop/weed separation plus actionable Water &amp; Fertilizer zone mapping under shadows, overcast skies, and sunset lighting.</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="controls-card">
+      <div class="controls-left">
+        <div class="control-group">
+          <span class="control-title">Live Field Scenario Demo</span>
+          <div class="scenario-buttons">
+            <button class="btn btn-scenario active" data-lighting="harsh_shadow" type="button">Harsh Shadow</button>
+            <button class="btn btn-scenario" data-lighting="normal" type="button">Normal Sunlight</button>
+            <button class="btn btn-scenario" data-lighting="overcast" type="button">Overcast Sky</button>
+            <button class="btn btn-scenario" data-lighting="warm_sunset" type="button">Warm Sunset</button>
+          </div>
+        </div>
+        <div class="control-group toggles-row">
+          <label class="toggle-item">
+            <input id="normalizeLighting" type="checkbox" checked />
+            <span>CLAHE Lighting Normalization</span>
+          </label>
+          <label class="toggle-item">
+            <span>Segmentation:</span>
+            <select id="vegMethod">
+              <option value="otsu" selected>ExG + Otsu</option>
+              <option value="kmeans">ExG + K-Means</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="controls-right">
+        <label class="upload-dropzone" for="imageUpload">
+          <input id="imageUpload" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+          <span class="upload-title">Upload Custom Field Image</span>
+          <span class="upload-hint" id="sourceStatus">Active: Demo Field (Harsh Shadow)</span>
+        </label>
+        <button id="runBenchmarkBtn" class="btn btn-primary" type="button">Run 4-Lighting Client Proof</button>
+      </div>
+    </section>
+
+    <section class="kpi-grid">
+      <article class="kpi-card kpi-healthy">
+        <span class="kpi-label">Healthy Crop Canopy</span>
+        <strong class="kpi-value" id="kpiHealthy">—</strong>
+        <span class="kpi-sub" id="kpiHealthyPx">Waiting for analysis...</span>
+      </article>
+      <article class="kpi-card kpi-water">
+        <span class="kpi-label">Water Needed (Irrigate)</span>
+        <strong class="kpi-value" id="kpiWater">—</strong>
+        <span class="kpi-sub" id="kpiWaterPatches">0 drought patches</span>
+      </article>
+      <article class="kpi-card kpi-fert">
+        <span class="kpi-label">Fertilizer Needed (Nutrients)</span>
+        <strong class="kpi-value" id="kpiFert">—</strong>
+        <span class="kpi-sub" id="kpiFertPatches">0 chlorosis patches</span>
+      </article>
+      <article class="kpi-card kpi-weed">
+        <span class="kpi-label">Weed Infestation</span>
+        <strong class="kpi-value" id="kpiWeed">—</strong>
+        <span class="kpi-sub" id="kpiWeedPatches">0 weed patches</span>
+      </article>
+      <article class="kpi-card kpi-soil">
+        <span class="kpi-label">Bare Soil Coverage</span>
+        <strong class="kpi-value" id="kpiSoil">—</strong>
+        <span class="kpi-sub" id="kpiRes">Resolution: —</span>
+      </article>
+    </section>
+
+    <section class="workspace-grid">
+      <div class="panel visual-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Visual Field Diagnostics</h2>
+            <p class="panel-sub">Compare raw input against ExG, Water Need, Fertilizer Need, and 4×4 Prescription Maps</p>
+          </div>
+          <div class="layer-tabs" id="layerTabs">
+            <button class="tab-btn active" data-layer="annotated" type="button">Action Overlay</button>
+            <button class="tab-btn" data-layer="zone_grid" type="button">4×4 Zone Grid</button>
+            <button class="tab-btn" data-layer="classification" type="button">Class Map</button>
+            <button class="tab-btn" data-layer="water_stress" type="button">Water Heatmap</button>
+            <button class="tab-btn" data-layer="fertilizer_stress" type="button">Fertilizer Heatmap</button>
+            <button class="tab-btn" data-layer="exg" type="button">ExG Index</button>
+          </div>
+        </div>
+
+        <div class="dual-viewer">
+          <figure class="img-frame">
+            <figcaption>Original Field Imagery</figcaption>
+            <img id="origImg" alt="Original field image" />
+          </figure>
+          <figure class="img-frame">
+            <figcaption id="activeLayerTitle">Action Overlay (Water, Fertilizer &amp; Weed Boxes)</figcaption>
+            <img id="layerImg" alt="Processed detection output" />
+          </figure>
+        </div>
+
+        <div class="legend-bar">
+          <span><i class="swatch swatch-healthy"></i>Healthy Crop</span>
+          <span><i class="swatch swatch-water"></i>Water Needed (Irrigate)</span>
+          <span><i class="swatch swatch-fert"></i>Fertilizer Needed (Chlorosis)</span>
+          <span><i class="swatch swatch-weed"></i>Unwanted Weed</span>
+          <span><i class="swatch swatch-soil"></i>Bare Soil</span>
+        </div>
+      </div>
+
+      <div class="panel zones-panel">
+        <div class="panel-header">
+          <div>
+            <h2>4×4 Field Prescription Map</h2>
+            <p class="panel-sub">Click or inspect each zone for targeted irrigation, fertilization, and weeding</p>
+          </div>
+        </div>
+        <div class="zone-matrix" id="zoneMatrix"></div>
+
+        <div class="patches-box">
+          <h3>Priority Treatment Coordinates</h3>
+          <div id="patchLists" class="patch-lists"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarkSection" class="panel benchmark-panel hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Ambient Field Lighting Robustness Proof</h2>
+          <p class="panel-sub">Consistent crop, weed, water, and fertilizer separation across 4 outdoor lighting environments</p>
+        </div>
+      </div>
+      <div id="benchmarkGrid" class="benchmark-grid"></div>
+    </section>
+  </div>
+
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="spinner"></div>
+    <p>Analyzing field imagery with ExG &amp; K-Means...</p>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

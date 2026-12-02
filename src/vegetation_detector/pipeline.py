@@ -28,9 +28,9 @@ class DetectionConfig:
     kmeans_attempts: int = 10
     crop_selection: str = "auto"
     min_weed_area: int = 60
-    water_stress_threshold: float = 0.52
-    fertilizer_stress_threshold: float = 0.48
-    min_stress_patch_area: int = 50
+    water_stress_threshold: float = 0.50
+    fertilizer_stress_threshold: float = 0.54
+    min_stress_patch_area: int = 90
     grid_rows: int = 4
     grid_cols: int = 4
 

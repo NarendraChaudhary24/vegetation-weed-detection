@@ -2,7 +2,16 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Run Weed Detection (Harsh Shadow Demo)",
+            "name": "Launch Client Presentation Website",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/web_app.py",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Run Weed, Water & Fertilizer Demo (Harsh Shadow)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
@@ -29,7 +38,7 @@
             "justMyCode": true
         },
         {
-            "name": "Run Weed Detection on Custom Image",
+            "name": "Run Detection on Custom Image",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",

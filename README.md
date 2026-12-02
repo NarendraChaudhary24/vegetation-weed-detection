@@ -33,21 +33,23 @@ vegetation-weed-detection/
 └── requirements.txt
 ```
 
-## Running in VS Code
+## Running in VS Code (Client Website + CLI)
 
-1. Open the folder `vegetation-weed-detection` in VS Code (**File → Open Folder...**).
-2. Select the `.venv` Python interpreter if prompted (configured automatically via `.vscode/settings.json`).
-3. Press **`F5`** (or open the **Run and Debug** sidebar) and choose one of the presets:
-   - **Run Weed Detection (Harsh Shadow Demo)**
+1. Open `vegetation-weed-detection` in VS Code (**File → Open Folder...**).
+2. Press **`F5`** and select **Launch Client Presentation Website** (default).
+   - It starts the local portal at `http://127.0.0.1:8000` and automatically opens it in your browser.
+   - Upload any `.jpg`/`.png` field photo or switch live between `Harsh Shadow`, `Normal Sunlight`, `Overcast Sky`, and `Warm Sunset`, inspect **Water Need** & **Fertilizer Need** heatmaps, view the **4×4 Zone Prescription Grid**, and click **Export / Print Client Report**.
+3. Other `F5` presets in `.vscode/launch.json`:
+   - **Run Weed, Water & Fertilizer Demo (Harsh Shadow)**
    - **Run Lighting Robustness Benchmark**
-   - **Run Weed Detection on Custom Image**
+   - **Run Detection on Custom Image**
 
 ### Terminal Commands
 
-Activate the virtual environment in VS Code's integrated terminal:
+Launch the client website from VS Code's integrated terminal:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\python.exe web_app.py
 ```
 
 Run the demo on a shadowed field image (saves outputs to `outputs/`):
